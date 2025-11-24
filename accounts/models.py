@@ -18,9 +18,18 @@ class AppUser(models.Model):
     password = models.CharField()
     otp = models.CharField(max_length=6, blank=True, null=True)
     is_verified = models.BooleanField(default=False)
-
+    
     def __str__(self):
         return self.email
+
+
+class UserSession(models.Model):
+    user = models.ForeignKey(AppUser, on_delete=models.CASCADE, related_name='sessions')
+    session_key = models.CharField(max_length=40, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    
+    class Meta:
+        ordering = ['-created_at']
 
 
 # class OTPCode(models.Model):

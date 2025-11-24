@@ -1,12 +1,9 @@
 import random
-import jwt
-from datetime import datetime, timedelta, timezone
-from django.db import connection
+from django.contrib.sessions.models import Session
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from django.contrib.auth.hashers import make_password, check_password
-from django.conf import settings
-from .models import AppUser
+from .models import AppUser, UserSession
 import json
 
 def parse_json(request):
@@ -37,9 +34,7 @@ def registeration(request):
         
         return JsonResponse({"description": "User created and OTP sent for verification", "otp": otp}, status=201)
     except Exception as e:
-        return JsonResponse(
-            {"description": "Internal server error", "error": str(e)}, status=500
-        )
+        return JsonResponse({"description": "Internal server error", "error": str(e)}, status=500)
 
 @csrf_exempt
 def verify_otp(request):
@@ -55,17 +50,15 @@ def verify_otp(request):
             return JsonResponse({"description": "Missing Fields"}, status=400)
 
         user = AppUser.objects.get(email=email, otp=otp)
-        if user:
-            user.is_verified = True
-            user.save()
-            return JsonResponse({"description": "User verified and registered successfully"}, status=200)
-        else:
-            return JsonResponse({"description": "User Not Found"}, status=400)
+        user.is_verified = True
+        user.save()
+        return JsonResponse({"description": "User verified and registered successfully"}, status=200)
     
+    except AppUser.DoesNotExist:
+        return JsonResponse({"description": "Invalid OTP"}, status=400)
     except Exception as e:
-        return JsonResponse(
-            {"description": "Internal server error", "error": str(e)}, status=500
-        )
+        return JsonResponse({"description": "Internal server error", "error": str(e)}, status=500)
+
 @csrf_exempt
 def signin(request):
     if request.method != "POST":
@@ -89,12 +82,44 @@ def signin(request):
     if not check_password(password, user.password):
         return JsonResponse({"description": "Invalid credentials"}, status=400)
 
-    payload = {
-        'user_id': user.id,
-        'email': user.email,
-        'exp': datetime.now(timezone.utc) + timedelta(days=7)
-    }
+    active_sessions = UserSession.objects.filter(user=user)
     
-    token = jwt.encode(payload, settings.SECRET_KEY, algorithm='HS256')
+    # If 3rd login, delete previous 2 sessions
+    if active_sessions.count() >= 2:
+        for user_session in active_sessions:
+            try:
+                Session.objects.get(session_key=user_session.session_key).delete()
+            except Session.DoesNotExist:
+                pass
+            user_session.delete()
     
-    return JsonResponse({"description": "Login successful", "token": token}, status=200)
+    # Create new session
+    request.session['user_id'] = user.id
+    request.session['email'] = user.email
+    request.session.save()
+    
+    # Store in database
+    UserSession.objects.create(user=user, session_key=request.session.session_key)
+    
+    return JsonResponse({
+        "description": "Login successful",
+        "session_id": request.session.session_key
+    }, status=200)
+
+@csrf_exempt
+def logout(request):
+    try:
+        if request.method != "POST":
+            return JsonResponse({"description": "Method not allowed"}, status=405)
+
+        user_id = request.session.get('user_id')
+        if not user_id:
+            return JsonResponse({"description": "Not logged in"}, status=400)
+        
+        session_key = request.session.session_key
+        UserSession.objects.filter(user_id=user_id, session_key=session_key).delete()
+        request.session.flush()
+        
+        return JsonResponse({"description": "Logout successful"}, status=200)
+    except Exception as e:
+        return JsonResponse({"description": "Internal server error", "error": str(e)}, status=500)
